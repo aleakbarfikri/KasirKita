@@ -1,3 +1,4 @@
+import { matchesSku } from "@/lib/product-sku";
 import { authError, getAdminScope, requireAuth } from "@/lib/server/auth-guard";
 import { fail, ok } from "@/lib/server/http";
 import { createId } from "@/lib/server/ids";
@@ -192,6 +193,9 @@ export async function POST(request: Request) {
       for (const row of importedRows) {
         const sku = row.sku || `SKU-${Date.now().toString().slice(-8)}-${created + updated + 1}`;
         const existing = db.products.find((product) => product.shopId === scope.shopId && product.sku.toLowerCase() === sku.toLowerCase());
+        if (!existing && db.products.some((product) => product.shopId === scope.shopId && matchesSku(product, sku))) {
+          throw Object.assign(new Error(`SKU ${sku} adalah barcode tambahan. Gunakan SKU utama untuk impor.`), { status: 409 });
+        }
         if (existing) {
           if (replaceExistingStock && existing.stock != null && row.stock === null) {
             throw Object.assign(new Error(`SKU ${sku}: stok kosong. Isi angka stok untuk stok opname, termasuk 0.`), { status: 422 });

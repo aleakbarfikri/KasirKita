@@ -105,8 +105,8 @@ export function replaceOfflineCheckouts(rows: OfflineCheckout[]) {
   persistRecord("checkoutQueue", checkoutQueueKey, rows);
 }
 
-export function cacheProducts(products: ProductRecord[]) {
-  persistRecord("products", productCacheKey, { products, cachedAt: new Date().toISOString() } satisfies ProductCache);
+export function cacheProducts(products: ProductRecord[], cachedAt = new Date().toISOString()) {
+  persistRecord("products", productCacheKey, { products, cachedAt } satisfies ProductCache);
 }
 
 export function readCachedProducts() {

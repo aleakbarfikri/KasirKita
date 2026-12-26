@@ -1,5 +1,7 @@
 "use client";
 
+import { containsSku } from "@/lib/product-sku";
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type Dispatch, type SetStateAction } from "react";
 import { Camera, Download, FileSpreadsheet, Loader2, Pencil, Plus, Power, PowerOff, RefreshCw, Save, Search, ScanLine, Upload, X } from "lucide-react";
 import type { IScannerControls } from "@zxing/browser";
@@ -238,7 +240,7 @@ export function InventoryManager() {
   const filteredItems = useMemo(() => {
     const keyword = search.trim().toLowerCase();
     if (!keyword) return items;
-    return items.filter((item) => item.name.toLowerCase().includes(keyword) || item.sku.toLowerCase().includes(keyword) || item.shopName?.toLowerCase().includes(keyword));
+    return items.filter((item) => item.name.toLowerCase().includes(keyword) || containsSku(item, keyword) || item.shopName?.toLowerCase().includes(keyword));
   }, [items, search]);
 
   function discountLabel(product: ProductRecord) {
@@ -454,6 +456,7 @@ export function InventoryManager() {
 
   return (
     <>
+      <Link href="/admin/stocktake" className="mb-4 inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-3 text-sm font-bold text-white"><ScanLine className="h-5 w-5" />Stok Opname &amp; Scan SKU</Link>
       <div className="grid w-full min-w-0 max-w-full gap-6 overflow-hidden xl:grid-cols-[minmax(0,400px)_minmax(0,1fr)]">
         <Card className="min-w-0 overflow-hidden">
           <CardHeader>
@@ -566,7 +569,7 @@ export function InventoryManager() {
                   {filteredItems.map((item) => (
                     <TableRow key={item.id}>
 <TableCell className="font-bold text-[#0f172a]"><div className="flex min-w-44 items-center gap-3">{item.photoUrl ? <img src={item.photoUrl} alt="" className="h-11 w-11 shrink-0 rounded-lg border object-cover" /> : <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-slate-100"><Camera className="h-5 w-5 text-slate-400" /></div>}<span>{item.name}{item.shopName ? <Badge className="ml-2" variant="secondary">{item.shopName}</Badge> : null}</span></div></TableCell>
-                      <TableCell>{item.sku}</TableCell>
+                      <TableCell>{item.sku}{item.extraSkus?.map((code) => <div className="text-xs text-emerald-700" key={code}>+ {code}</div>)}</TableCell>
                       <TableCell>{formatCurrency(item.price)}</TableCell>
                       <TableCell>{formatCurrency(item.costPrice)}</TableCell>
                       <TableCell>{discountLabel(item)}</TableCell>

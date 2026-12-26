@@ -27,6 +27,7 @@ export type ProductRecord = {
   id: string;
   shopId?: string;
   sku: string;
+  extraSkus?: string[];
   name: string;
   price: number;
   costPrice: number;

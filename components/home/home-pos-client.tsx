@@ -1,5 +1,6 @@
 "use client";
 
+import { containsSku } from "@/lib/product-sku";
 import { useEffect, useMemo, useState } from "react";
 import { CheckCircle2, Loader2, Minus, PackagePlus, Plus, QrCode, RefreshCw, Search, ShoppingCart, Trash2 } from "lucide-react";
 import { api, ApiError, type CheckoutItem, type CheckoutPayload, type CheckoutResponse, type PaymentMethod, type ProductRecord, type SessionUser } from "@/lib/api-client";
@@ -248,7 +249,7 @@ export function HomePosClient() {
   const filteredProducts = useMemo(() => {
     const keyword = query.trim().toLowerCase();
     if (!keyword) return products.slice(0, 4);
-    return products.filter((product) => product.name.toLowerCase().includes(keyword) || product.sku.toLowerCase().includes(keyword)).slice(0, 6);
+    return products.filter((product) => product.name.toLowerCase().includes(keyword) || containsSku(product, keyword)).slice(0, 6);
   }, [products, query]);
 
   const totalQty = cart.reduce((sum, item) => sum + item.qty, 0);

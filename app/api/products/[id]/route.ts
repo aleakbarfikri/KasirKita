@@ -1,3 +1,4 @@
+import { matchesSku, skuKey } from "@/lib/product-sku";
 import { authError, getAdminScope, requireAuth } from "@/lib/server/auth-guard";
 import { fail, ok, readJson } from "@/lib/server/http";
 import { updateProductSchema } from "@/lib/server/validators";
@@ -54,8 +55,11 @@ export async function PATCH(request: Request, props: Params) {
 
       if (body.sku !== undefined) {
         const nextSku = body.sku.trim() || `SKU-${Date.now().toString().slice(-8)}`;
-        if (db.products.some((row) => row.id !== product.id && row.shopId === product.shopId && row.sku === nextSku)) {
+        if (db.products.some((row) => row.id !== product.id && row.shopId === product.shopId && matchesSku(row, nextSku))) {
           throw Object.assign(new Error("SKU sudah digunakan di UMKM ini."), { status: 409 });
+        }
+        if (product.extraSkus?.some((code) => skuKey(code) === skuKey(nextSku))) {
+          throw Object.assign(new Error("SKU ini sudah menjadi barcode tambahan produk."), { status: 409 });
         }
         product.sku = nextSku;
       }

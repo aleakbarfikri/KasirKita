@@ -1,3 +1,4 @@
+import { matchesSku } from "@/lib/product-sku";
 import { authError, getAdminScope, requireAuth } from "@/lib/server/auth-guard";
 import { fail, ok, readJson } from "@/lib/server/http";
 import { createId } from "@/lib/server/ids";
@@ -107,7 +108,7 @@ export async function POST(request: Request) {
     const t = now();
 
     const created = await withDbTransaction((db) => {
-      if (db.products.some((product) => product.shopId === scope.shopId && product.sku === sku)) {
+      if (db.products.some((product) => product.shopId === scope.shopId && matchesSku(product, sku))) {
         throw Object.assign(new Error("SKU sudah digunakan di UMKM ini."), { status: 409 });
       }
       assertProductLimit(db, scope.adminProfile);

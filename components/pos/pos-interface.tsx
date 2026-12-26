@@ -1,5 +1,6 @@
 "use client";
 
+import { containsSku, matchesSku } from "@/lib/product-sku";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { Barcode, Camera, CheckCircle2, ChevronDown, ChevronUp, Clock, CloudOff, Copy, CreditCard, Download, Loader2, Minus, MoreVertical, NotebookPen, PackagePlus, Plus, Printer, QrCode, RefreshCw, ScanLine, Search, Send, ShoppingCart, Trash2, WalletCards, X } from "lucide-react";
@@ -447,7 +448,7 @@ export function PosInterface() {
     return products.filter((product) => {
       const lowStock = (product.stock ?? 0) > 0 && (product.stock ?? 0) < 8;
       const matchCategory = category === "Semua" || (category === "Stok Rendah" ? lowStock : true);
-      const matchQuery = !keyword || product.name.toLowerCase().includes(keyword) || product.sku.toLowerCase().includes(keyword) || product.shopName?.toLowerCase().includes(keyword);
+      const matchQuery = !keyword || product.name.toLowerCase().includes(keyword) || containsSku(product, keyword) || product.shopName?.toLowerCase().includes(keyword);
       return matchCategory && matchQuery;
     });
   }, [query, category, products]);
@@ -489,7 +490,7 @@ export function PosInterface() {
   const filteredCart = useMemo(() => {
     const keyword = cartSearch.trim().toLowerCase();
     if (!keyword) return cart;
-    return cart.filter((item) => item.name.toLowerCase().includes(keyword) || item.sku.toLowerCase().includes(keyword));
+    return cart.filter((item) => item.name.toLowerCase().includes(keyword) || containsSku(item, keyword));
   }, [cart, cartSearch]);
 
   const addToCart = useCallback((product: ProductRecord, quantity = 1) => {
@@ -521,7 +522,7 @@ export function PosInterface() {
     setLastScannedSku(code);
     setQuery(code);
 
-    const exact = products.find((product) => product.sku.toLowerCase() === code.toLowerCase());
+    const exact = products.find((product) => matchesSku(product, code));
     if (exact) {
       addToCart(exact);
       setQuery("");
@@ -668,7 +669,7 @@ export function PosInterface() {
   }
 
   function handleSkuSubmit() {
-    const exact = products.find((product) => product.sku.toLowerCase() === query.trim().toLowerCase());
+    const exact = products.find((product) => matchesSku(product, query));
     if (exact) {
       addToCart(exact);
       setQuery("");

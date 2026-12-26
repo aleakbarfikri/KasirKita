@@ -20,6 +20,7 @@ import { Label } from "@/components/ui/label";
 import { Modal } from "@/components/ui/modal";
 import { GlobalSubscriptionModal } from "@/components/subscription/global-subscription-modal";
 import {
+  ClipboardList,
   AlertTriangle,
   Activity,
   Bell,
@@ -61,6 +62,7 @@ const adminNav = [
   { href: "/admin/pos", label: "POS Kasir", icon: Store },
   { href: "/admin/online-orders", label: "Pesanan Online", icon: ShoppingBag },
   { href: "/admin/inventory", label: "Inventaris", icon: Package },
+  { href: "/admin/stocktake", label: "Stok Opname", icon: ClipboardList },
   { href: "/admin/transactions", label: "Transaction History", icon: History },
   { href: "/admin/shifts", label: "Shift Kasir", icon: Clock },
   { href: "/admin/cashiers", label: "Kelola Kasir", icon: KeyRound },
