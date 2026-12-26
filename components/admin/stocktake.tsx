@@ -18,6 +18,42 @@ const number = (value: number) => value.toLocaleString("id-ID");
 
 export function Stocktake() {
   const input = useRef<HTMLInputElement>(null);
+  const audio = useRef<AudioContext | null>(null);
+  const [emptyQuantity, setEmptyQuantity] = useState<string | null>(null);
+
+  useEffect(() => () => {
+    void audio.current?.close().catch(() => undefined);
+    audio.current = null;
+  }, []);
+
+  // Unlock audio from the camera button or scanner Enter gesture, before decoding.
+  function prepareAudio() {
+    try {
+      const context = audio.current ??= new AudioContext();
+      if (context.state !== "running") void context.resume().catch(() => undefined);
+    } catch { /* Scanning still works when audio is unavailable. */ }
+  }
+
+  function beep() {
+    const context = audio.current;
+    if (!context) return;
+    if (context.state === "running") playTone(context);
+    else void context.resume().then(() => playTone(context)).catch(() => undefined);
+  }
+
+  function playTone(context: AudioContext) {
+    if (context.state !== "running") return;
+    const tone = context.createOscillator();
+    const gain = context.createGain();
+    const start = context.currentTime;
+    tone.frequency.value = 1250;
+    gain.gain.setValueAtTime(0, start);
+    gain.gain.linearRampToValueAtTime(0.15, start + 0.005);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.105);
+    tone.connect(gain).connect(context.destination);
+    tone.start(start);
+    tone.stop(start + 0.11);
+  }
   const [key, setKey] = useState("");
   const [products, setProducts] = useState<ProductRecord[]>([]);
   const [lines, setLines] = useState<CountLine[]>([]);
@@ -89,7 +125,7 @@ export function Stocktake() {
     setDialog(next);
   }
 
-  function add(product: ProductRecord, source = lines) {
+  function add(product: ProductRecord, source = lines, scanned = false) {
     const previous = source.find((line) => line.id === product.id);
     if (previous && isOutdated(previous, product)) {
       setError("Hapus baris yang berubah lalu hitung ulang " + product.name + ".");
@@ -97,6 +133,10 @@ export function Stocktake() {
     }
     const next = countOne(source, product);
     saveDraft(next);
+    if (scanned) {
+      setEmptyQuantity(null);
+      beep();
+    }
     setNotice(product.name + "  ·  +1  ·  Total " + number(next[0].quantity) + " unit");
     setDialog(null);
     setError("");
@@ -105,15 +145,17 @@ export function Stocktake() {
   function scan(raw: string) {
     const value = raw.trim();
     if (!value || busy || dialog || !key) return;
+    prepareAudio();
     setError("");
     setNotice("");
     const found = byCode.get(skuKey(value));
     if (found === null) return setError("Kode ganda di inventaris. Periksa SKU sebelum melanjutkan.");
     if (found?.isActive === false) return setError("SKU milik produk nonaktif " + found.name + ".");
     if (!found || skuOnly) {
+      if (found) beep();
       setCode(value);
       open(found ? "manage" : "link");
-    } else add(found);
+    } else add(found, lines, true);
   }
 
   function adjust(id: string, quantity: number | null) {
@@ -140,9 +182,10 @@ export function Stocktake() {
         setNotice("Opname tersimpan · " + lines.length + " produk · " + number(totals.units) + " unit · Modal " + money(totals.cost) + " · Jual " + money(totals.retail));
       } else {
         const rebased = lines.map((l) => l.id === product.id && !isOutdated(l, product) ? { ...l, version: updated[0].updatedAt! } : l);
-        if (!skuOnly && !unlink) add(updated[0], rebased);
+        if (!skuOnly && !unlink) add(updated[0], rebased, true);
         else {
           saveDraft(rebased);
+          if (!unlink) beep();
           setNotice(code + (unlink ? " dilepas dari " : " ditambahkan ke ") + product.name + ". Stok tetap.");
         }
       }
@@ -172,7 +215,7 @@ export function Stocktake() {
           <Button className="h-11" type="submit">{skuOnly ? "Cek" : "Hitung"}</Button>
         </form>
         <div className="mt-3 flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" onClick={() => setCamera(!camera)}><Camera className="mr-2 h-4 w-4" />{camera ? "Matikan kamera" : "Scan kamera"}</Button>
+          <Button variant="outline" size="sm" onClick={() => { if (!camera) prepareAudio(); setCamera(!camera); }}><Camera className="mr-2 h-4 w-4" />{camera ? "Matikan kamera" : "Scan kamera"}</Button>
           {!skuOnly && <Button variant="secondary" size="sm" onClick={() => open("search")}><Search className="mr-2 h-4 w-4" />Cari barang</Button>}
         </div>
         {camera && <div className="mt-3"><StocktakeCamera onScan={scan} close={() => setCamera(false)} /></div>}
@@ -203,8 +246,18 @@ export function Stocktake() {
                 {outdated && <strong className="text-amber-800">Perlu hitung ulang</strong>}</div>
               <div className="flex items-center gap-1">
                 <Button variant="secondary" size="icon" aria-label={"Kurangi " + l.name} disabled={!l.quantity} onClick={() => adjust(l.id, l.quantity - 1)}><Minus className="h-4 w-4" /></Button>
-                <Input type="number" min="0" max="999999999" aria-label={"Fisik " + l.name} className="w-24 text-center font-bold" value={l.quantity}
-                  onFocus={(e) => e.target.select()} onChange={(e) => adjust(l.id, Number(e.target.value))} onKeyDown={(e) => { if (e.key === "Enter") input.current?.focus(); }} />
+                <Input inputMode="numeric" maxLength={9} aria-label={"Fisik " + l.name} className="w-24 text-center font-bold"
+                  value={emptyQuantity === l.id ? "" : String(l.quantity)}
+                  onFocus={(e) => { if (l.quantity === 0) setEmptyQuantity(l.id); else e.target.select(); }}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    if (!value) return setEmptyQuantity(l.id);
+                    if (!/^\d{1,9}$/.test(value)) return;
+                    setEmptyQuantity(null);
+                    adjust(l.id, Number(value));
+                  }}
+                  onBlur={() => setEmptyQuantity(null)}
+                  onKeyDown={(e) => { if (e.key === "Enter") input.current?.focus(); }} />
                 <Button variant="secondary" size="icon" aria-label={"Tambah " + l.name} onClick={() => adjust(l.id, l.quantity + 1)}><Plus className="h-4 w-4" /></Button>
               </div>
               <div className="text-sm lg:text-right"><div>Modal {money(l.costPrice * l.quantity)}</div><strong>Jual {money(l.price * l.quantity)}</strong></div>
