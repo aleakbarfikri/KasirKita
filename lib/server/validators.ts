@@ -47,6 +47,7 @@ export const checkoutSchema = z.object({
   paidAmount: z.coerce.number().int().min(0).optional(),
   discountType: z.enum(["none", "percent", "amount"]).optional().default("none"),
   discountValue: z.coerce.number().int().min(0).optional().default(0),
+  promoCode: z.string().trim().max(40).optional(),
   note: z.string().optional(),
   customerName: z.string().optional(),
   customerPhone: z.string().optional(),

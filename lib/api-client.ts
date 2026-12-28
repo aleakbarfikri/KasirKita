@@ -42,6 +42,20 @@ export type ProductRecord = {
   updatedAt?: string;
 };
 
+export type PromoCodeRecord = {
+  id: string;
+  shopId: string;
+  code: string;
+  name: string;
+  discountType: "percent" | "amount";
+  discountValue: number;
+  productIds: string[];
+  productDiscounts?: { productId: string; discountType: "percent" | "amount"; discountValue: number }[];
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+};
+
 export type TransactionStatus = "pending" | "success" | "failed" | "cancelled";
 export type PaymentMethod = "cash" | "qris_static" | "qris_pakasir" | "debt";
 
@@ -55,6 +69,8 @@ export type TransactionRecord = {
   discountType?: "none" | "percent" | "amount";
   discountValue?: number;
   discountAmount?: number;
+  promoCode?: string | null;
+  promoDiscountAmount?: number;
   total: number;
   paidAmount?: number | null;
   changeAmount?: number | null;
@@ -75,6 +91,7 @@ export type TransactionRecord = {
     price: number;
     costPrice?: number | null;
     discountAmount?: number;
+    promoDiscountAmount?: number;
     quantity: number;
     subtotal: number;
   }>;
@@ -274,6 +291,7 @@ export type CheckoutPayload = {
   paidAmount?: number;
   discountType?: "none" | "percent" | "amount";
   discountValue?: number;
+  promoCode?: string;
   note?: string;
   customerName?: string;
   customerPhone?: string;
@@ -330,12 +348,14 @@ export type ReceiptRecord = {
     paymentMethod: PaymentMethod;
     subtotal?: number;
     discountAmount?: number;
+    promoCode?: string | null;
+    promoDiscountAmount?: number;
     total: number;
     paidAmount?: number | null;
     changeAmount?: number | null;
     status: TransactionRecord["status"];
   };
-  items: Array<Pick<CheckoutItem, "name" | "originalPrice" | "price" | "discountAmount" | "quantity"> & { subtotal?: number }>;
+  items: Array<Pick<CheckoutItem, "name" | "originalPrice" | "price" | "discountAmount" | "quantity"> & { subtotal?: number; promoDiscountAmount?: number }>;
   shop: {
     name: string;
     address?: string | null;
@@ -472,6 +492,19 @@ export const api = {
       body.append("file", file);
       body.append("mode", apply ? "repair-apply" : "repair-preview");
       return apiFetch<{ matchedProducts: number; correctedProducts: number; repairedTransactionItems: number; skippedProducts: number; unmatchedRows: number }>("/api/products/import", { method: "POST", body, timeoutMs: 30000 } as RequestInit & { timeoutMs: number });
+    },
+  },
+
+  promoCodes: {
+    list: () => apiFetch<PromoCodeRecord[]>("/api/promo-codes"),
+    lookup: (code: string) => apiFetch<PromoCodeRecord>(`/api/promo-codes/lookup?code=${encodeURIComponent(code)}`),
+    create: (body: Omit<PromoCodeRecord, "id" | "shopId" | "createdAt" | "updatedAt">) => apiFetch<PromoCodeRecord>("/api/promo-codes", { method: "POST", body: JSON.stringify(body) }),
+    update: (id: string, body: Partial<PromoCodeRecord>) => apiFetch<PromoCodeRecord>(`/api/promo-codes/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+    remove: (id: string) => apiFetch<PromoCodeRecord>(`/api/promo-codes/${id}`, { method: "DELETE" }),
+    importCsv: (file: File) => {
+      const body = new FormData();
+      body.append("file", file);
+      return apiFetch<{ created: number; updated: number; total: number }>("/api/promo-codes/import", { method: "POST", body, timeoutMs: 30000 } as RequestInit & { timeoutMs: number });
     },
   },
 

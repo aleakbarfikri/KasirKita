@@ -58,3 +58,22 @@ test("Pro and Business receipts keep the saved logo and remove KasirKita waterma
     assert.ok((await generateReceiptPdf(receipt)).length > 1000);
   }
 });
+
+test("promo receipt keeps the code and discount in a downloadable PDF", async () => {
+  const db = defaultDb();
+  const createdAt = "2026-10-14T10:00:00.000Z";
+  const transaction = { id: "trx_promo", shopId: "shop", cashierId: "cashier", paymentMethod: "cash" as const, subtotal: 42_000, promoCode: "HARGAAGEN", promoDiscountAmount: 3_000, discountAmount: 3_000, total: 39_000, paidAmount: 40_000, changeAmount: 1_000, status: "success" as const, createdAt, updatedAt: createdAt };
+  db.shops.push({ id: "shop", ownerId: "owner", name: "Warung", createdAt, updatedAt: createdAt });
+  db.users.push({ id: "cashier", name: "Kasir", email: "kasir@example.com", username: "kasir", role: "cashier", passwordHash: "hash", createdAt, updatedAt: createdAt });
+  db.transactions.push(transaction);
+  db.transactionItems.push({ id: "item", transactionId: transaction.id, productId: "product", sku: "SKU", name: "Dji Sam Soe", price: 21_000, quantity: 2, subtotal: 42_000, promoDiscountAmount: 3_000 });
+  const receipt = buildReceipt(db, transaction);
+  assert.equal(receipt.transaction.promoCode, "HARGAAGEN");
+  assert.equal(receipt.transaction.promoDiscountAmount, 3_000);
+  assert.equal(receipt.items[0].price, 19_500);
+  assert.equal(receipt.items[0].subtotal, 39_000);
+  assert.equal(receipt.items[0].promoDiscountAmount, 3_000);
+  assert.equal(receipt.items.reduce((sum, item) => sum + (item.subtotal ?? 0), 0), receipt.transaction.total);
+  const pdf = await generateReceiptPdf(receipt);
+  assert.equal(Buffer.from(pdf).subarray(0, 5).toString(), "%PDF-");
+});

@@ -9,8 +9,9 @@ import { addAuditLog, now, withDbTransaction, type Debt, type PaymentConfig, typ
 import { assertFeatureAllowed, assertMonthlyTransactionLimit } from "@/lib/server/subscription";
 import { paymentCredentials, protectPaymentConfig } from "@/lib/server/payment-secrets";
 import { recordSuccessfulSale } from "@/lib/server/financial-ledger";
-import { onlineOrderProductPrice } from "@/lib/server/online-orders";
 import { manualItemDiscount, posItemTotal } from "@/lib/pos-item-pricing";
+import { promoSavings } from "@/lib/promo-pricing";
+import { findPromo } from "@/lib/server/promo-codes";
 
 function calculateDiscount(subtotal: number, type: "none" | "percent" | "amount" = "none", value = 0) {
   const safeSubtotal = Math.max(0, Math.round(subtotal));
@@ -26,6 +27,7 @@ export async function POST(request: Request) {
     const scope = await getAdminScope(session.user.id);
     const body = checkoutSchema.parse(await readJson(request));
     if ((body.discountType === "percent" || body.discountType === "amount") && (body.discountValue ?? 0) > 0) assertFeatureAllowed(scope.adminProfile, "discounts");
+    if (body.promoCode) assertFeatureAllowed(scope.adminProfile, "discounts");
     if (body.items.some((item) => item.manualDiscountType !== "none" && item.manualDiscountValue > 0)) assertFeatureAllowed(scope.adminProfile, "discounts");
     if (body.paymentMethod === "qris_pakasir") assertFeatureAllowed(scope.adminProfile, "qrisPakasir");
     if (body.paymentMethod === "debt") assertFeatureAllowed(scope.adminProfile, "debts");
@@ -56,7 +58,7 @@ export async function POST(request: Request) {
 
       const items: TransactionItem[] = body.items.map((item) => {
         const product = item.productId ? db.products.find((row) => row.id === item.productId && row.shopId === scope.shopId) : null;
-        const basePrice = product?.bulkPrices?.length ? onlineOrderProductPrice(product) : item.price;
+        const basePrice = product ? Math.max(0, Math.round(product.price) - calculateDiscount(product.price, product.discountType, product.discountValue)) : item.price;
         const manualDiscount = manualItemDiscount(basePrice, item.manualDiscountType, item.manualDiscountValue);
         return {
           id: createId("trxi"), transactionId, productId: item.productId ?? null,
@@ -69,7 +71,13 @@ export async function POST(request: Request) {
         };
       });
       const subtotal = items.reduce((sum, item) => sum + item.subtotal, 0);
-      const discountAmount = calculateDiscount(subtotal, body.discountType, body.discountValue);
+      const promo = body.promoCode ? findPromo(db, scope.shopId, body.promoCode) : null;
+      if (body.promoCode && !promo) throw Object.assign(new Error("Kode diskon tidak ditemukan atau tidak aktif."), { status: 422 });
+      const promoLineDiscounts = items.map((item) => promoSavings(promo, [{ productId: item.productId, quantity: item.quantity, subtotal: item.subtotal }]));
+      const promoDiscountAmount = promoLineDiscounts.reduce((sum, amount) => sum + amount, 0);
+      items.forEach((item, index) => { if (promoLineDiscounts[index] > 0) item.promoDiscountAmount = promoLineDiscounts[index]; });
+      if (promo && promoDiscountAmount === 0) throw Object.assign(new Error("Kode diskon tidak berlaku untuk barang dalam keranjang."), { status: 422 });
+      const discountAmount = promoDiscountAmount + calculateDiscount(subtotal - promoDiscountAmount, body.discountType, body.discountValue);
       const total = Math.max(0, subtotal - discountAmount);
       if (body.paymentMethod === "cash" && paidAmount < total) throw Object.assign(new Error("Cash paid amount cannot be lower than total"), { status: 422 });
 
@@ -94,6 +102,8 @@ export async function POST(request: Request) {
         discountType: body.discountType ?? "none",
         discountValue: body.discountValue ?? 0,
         discountAmount,
+        promoCode: promo?.code ?? null,
+        promoDiscountAmount,
         total,
         paidAmount: body.paymentMethod === "cash" ? paidAmount : null,
         changeAmount: body.paymentMethod === "cash" ? paidAmount - total : null,
@@ -142,7 +152,7 @@ export async function POST(request: Request) {
         entityType: "transaction",
         entityId: transactionId,
         message: `${session.user.name || session.user.username || "Kasir"} membuat transaksi ${body.paymentMethod} senilai ${total}.`,
-        metadata: { paymentMethod: body.paymentMethod, subtotal, discountAmount, total, itemCount: items.length, status },
+        metadata: { paymentMethod: body.paymentMethod, subtotal, discountAmount, promoCode: promo?.code, promoDiscountAmount, total, itemCount: items.length, status },
       });
       if (debt) {
         addAuditLog(db, {

@@ -88,9 +88,10 @@ async function printThermalReceipt(receipt: ReceiptRecord, paperWidth: ReceiptPa
   const itemRows = receipt.items.map((item) => `
     <div class="item">
       <div class="item-name">${escapeHtml(item.name)}</div>
-      <div class="row muted"><span>${item.quantity} x ${escapeHtml(formatCurrency(item.price))}</span><span>${escapeHtml(formatCurrency(item.subtotal ?? item.price * item.quantity))}</span></div>
-      ${(item.subtotal ?? item.price * item.quantity) < item.price * item.quantity ? '<div class="muted small">Harga paket diterapkan</div>' : ""}
+      <div class="row muted"><span>${item.quantity} x ${Number.isInteger(item.price) ? "" : "~"}${escapeHtml(formatCurrency(item.price))}</span><span>${escapeHtml(formatCurrency(item.subtotal ?? item.price * item.quantity))}</span></div>
+      ${!item.promoDiscountAmount && (item.subtotal ?? item.price * item.quantity) < item.price * item.quantity ? '<div class="muted small">Harga paket diterapkan</div>' : ""}
       ${item.discountAmount ? `<div class="muted small">Diskon item: ${escapeHtml(formatCurrency(item.discountAmount))} / pcs</div>` : ""}
+      ${item.promoDiscountAmount ? `<div class="muted small">Hemat kode ${escapeHtml(formatCurrency(item.promoDiscountAmount))} (termasuk)</div>` : ""}
     </div>
   `).join("");
   const html = `<!doctype html>
@@ -131,8 +132,9 @@ async function printThermalReceipt(receipt: ReceiptRecord, paperWidth: ReceiptPa
         <div class="line"></div>
         ${itemRows}
         <div class="line"></div>
-        ${trx.subtotal !== undefined ? `<div class="row"><span>Subtotal</span><span>${escapeHtml(formatCurrency(trx.subtotal))}</span></div>` : ""}
-        ${trx.discountAmount ? `<div class="row"><span>Diskon</span><span>-${escapeHtml(formatCurrency(trx.discountAmount))}</span></div>` : ""}
+        ${trx.subtotal !== undefined ? `<div class="row"><span>${trx.promoDiscountAmount ? "Subtotal sebelum kode" : "Subtotal"}</span><span>${escapeHtml(formatCurrency(trx.subtotal))}</span></div>` : ""}
+        ${trx.promoDiscountAmount ? `<div class="row"><span>Kode ${escapeHtml(trx.promoCode || "")}</span><span>-${escapeHtml(formatCurrency(trx.promoDiscountAmount))}</span></div>` : ""}
+        ${(trx.discountAmount ?? 0) > (trx.promoDiscountAmount ?? 0) ? `<div class="row"><span>Diskon</span><span>-${escapeHtml(formatCurrency((trx.discountAmount ?? 0) - (trx.promoDiscountAmount ?? 0)))}</span></div>` : ""}
         <div class="row total"><span>Total</span><span>${escapeHtml(formatCurrency(trx.total))}</span></div>
         ${trx.paidAmount !== null && trx.paidAmount !== undefined ? `<div class="row"><span>Dibayar</span><span>${escapeHtml(formatCurrency(trx.paidAmount))}</span></div>` : ""}
         ${trx.changeAmount !== null && trx.changeAmount !== undefined ? `<div class="row"><span>Kembalian</span><span>${escapeHtml(formatCurrency(trx.changeAmount))}</span></div>` : ""}
@@ -318,6 +320,7 @@ export function TransactionHistory() {
       transaction.onlineOrderNumber,
       transaction.externalRef,
       transaction.cashierName,
+      transaction.promoCode,
       methodLabel(transaction.paymentMethod, language),
       statusLabel(transaction.status, language),
       itemSummary(transaction),
@@ -466,23 +469,28 @@ export function TransactionHistory() {
           <div className="rounded-xl border border-[#d9e3de] bg-white">
             <div className="border-b border-[#e6eee9] px-4 py-3 font-black text-[#0f172a]">{t("Barang")}</div>
             <div className="divide-y divide-[#edf2ef]">
-              {(selectedTransaction.items || []).map((item) => (
+              {(selectedTransaction.items || []).map((item) => {
+                const afterCode = Math.max(0, item.subtotal - (item.promoDiscountAmount ?? 0));
+                const unitPrice = item.promoDiscountAmount ? afterCode / item.quantity : item.price;
+                return (
                 <div key={item.id} className="grid gap-2 px-4 py-3 text-sm sm:grid-cols-[1fr_auto] sm:items-center">
                   <div>
                     <p className="font-bold text-[#0f172a]">{item.name}</p>
-                    <p className="text-xs font-semibold text-[#64748b]">SKU {item.sku || "-"} • {item.quantity} x {formatCurrency(item.price)}</p>
+                    <p className="text-xs font-semibold text-[#64748b]">SKU {item.sku || "-"} • {item.quantity} x {Number.isInteger(unitPrice) ? "" : "≈ "}{formatCurrency(unitPrice)}</p>
                     {item.discountAmount ? <p className="text-xs font-semibold text-primary">Diskon item {formatCurrency(item.discountAmount)} / pcs</p> : null}
+                    {item.promoDiscountAmount ? <p className="text-xs font-semibold text-primary">Hemat kode {formatCurrency(item.promoDiscountAmount)} sudah termasuk</p> : null}
                   </div>
-                  <p className="font-black text-[#0f172a]">{formatCurrency(item.subtotal ?? item.price * item.quantity)}</p>
+                  <p className="font-black text-[#0f172a]">{formatCurrency(afterCode)}</p>
                 </div>
-              ))}
+                );})}
               {!selectedTransaction.items?.length ? <p className="px-4 py-3 text-sm font-semibold text-[#64748b]">-</p> : null}
             </div>
           </div>
 
           <div className="space-y-2 rounded-xl border border-[#dbe6ef] bg-[#f8fafc] p-4 text-sm">
-            {selectedTransaction.subtotal !== undefined ? <div className="flex justify-between gap-3"><span>Subtotal</span><span className="font-bold">{formatCurrency(selectedTransaction.subtotal)}</span></div> : null}
-            {selectedTransaction.discountAmount ? <div className="flex justify-between gap-3 text-primary"><span>Diskon</span><span className="font-bold">-{formatCurrency(selectedTransaction.discountAmount)}</span></div> : null}
+            {selectedTransaction.subtotal !== undefined ? <div className="flex justify-between gap-3"><span>{selectedTransaction.promoDiscountAmount ? "Subtotal sebelum kode" : "Subtotal"}</span><span className="font-bold">{formatCurrency(selectedTransaction.subtotal)}</span></div> : null}
+            {selectedTransaction.promoDiscountAmount ? <div className="flex justify-between gap-3 text-primary"><span>Kode {selectedTransaction.promoCode}</span><span className="font-bold">-{formatCurrency(selectedTransaction.promoDiscountAmount)}</span></div> : null}
+            {(selectedTransaction.discountAmount ?? 0) > (selectedTransaction.promoDiscountAmount ?? 0) ? <div className="flex justify-between gap-3 text-primary"><span>Diskon</span><span className="font-bold">-{formatCurrency((selectedTransaction.discountAmount ?? 0) - (selectedTransaction.promoDiscountAmount ?? 0))}</span></div> : null}
             <div className="flex justify-between gap-3 text-lg font-black text-[#0f172a]"><span>Total</span><span>{formatCurrency(selectedTransaction.total)}</span></div>
             {selectedTransaction.paidAmount !== null && selectedTransaction.paidAmount !== undefined ? <div className="flex justify-between gap-3"><span>Dibayar</span><span className="font-bold">{formatCurrency(selectedTransaction.paidAmount)}</span></div> : null}
             {selectedTransaction.changeAmount !== null && selectedTransaction.changeAmount !== undefined ? <div className="flex justify-between gap-3"><span>Kembalian</span><span className="font-bold">{formatCurrency(selectedTransaction.changeAmount)}</span></div> : null}

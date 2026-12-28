@@ -127,6 +127,20 @@ export type Product = {
   updatedAt: string;
 };
 
+export type PromoCode = {
+  id: string;
+  shopId: string;
+  code: string;
+  name: string;
+  discountType: "percent" | "amount";
+  discountValue: number;
+  productIds: string[];
+  productDiscounts?: { productId: string; discountType: "percent" | "amount"; discountValue: number }[];
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+};
+
 export type Transaction = {
   id: string;
   shopId: string;
@@ -136,6 +150,8 @@ export type Transaction = {
   discountType?: "none" | "percent" | "amount";
   discountValue?: number;
   discountAmount?: number;
+  promoCode?: string | null;
+  promoDiscountAmount?: number;
   total: number;
   paidAmount?: number | null;
   changeAmount?: number | null;
@@ -158,6 +174,7 @@ export type TransactionItem = {
   price: number;
   costPrice?: number | null;
   discountAmount?: number;
+  promoDiscountAmount?: number;
   quantity: number;
   subtotal: number;
 };
@@ -325,6 +342,7 @@ export type AppDb = {
   cashierProfiles: CashierProfile[];
   paymentConfigs: PaymentConfig[];
   products: Product[];
+  promoCodes: PromoCode[];
   transactions: Transaction[];
   transactionItems: TransactionItem[];
   balances: Balance[];
@@ -503,6 +521,7 @@ export function defaultDb(): AppDb {
     cashierProfiles: [],
     paymentConfigs: [],
     products: [],
+    promoCodes: [],
     transactions: [],
     transactionItems: [],
     balances: [],
@@ -530,6 +549,7 @@ function normalizeDb(db: AppDb): AppDb {
     cashierProfiles: db.cashierProfiles ?? [],
     paymentConfigs: db.paymentConfigs ?? [],
     products: db.products ?? [],
+    promoCodes: db.promoCodes ?? [],
     transactions: db.transactions ?? [],
     transactionItems: db.transactionItems ?? [],
     balances: db.balances ?? [],

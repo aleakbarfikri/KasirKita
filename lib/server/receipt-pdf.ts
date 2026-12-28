@@ -122,13 +122,13 @@ export async function generateReceiptPdf(receipt: Receipt) {
   newPage();
   for (const item of receipt.items) {
     const nameLines = wrap(item.name, bold, 10, 255);
-    const detail = [item.discountAmount ? `Diskon ${formatCurrency(item.discountAmount)} / item` : "", (item.subtotal ?? item.price * item.quantity) < item.price * item.quantity ? "Harga paket" : ""].filter(Boolean).join(" - ");
+    const detail = [item.discountAmount ? `Diskon item ${formatCurrency(item.discountAmount)} / pcs` : "", item.promoDiscountAmount ? `Hemat kode ${formatCurrency(item.promoDiscountAmount)} (termasuk)` : "", !item.promoDiscountAmount && (item.subtotal ?? item.price * item.quantity) < item.price * item.quantity ? "Harga paket" : ""].filter(Boolean).join(" - ");
     const height = Math.max(31, nameLines.length * 14 + (detail ? 12 : 0) + 12);
     if (y - height < 230) newPage(true);
     const top = y;
     nameLines.forEach((line, index) => draw(page, bold, line, left + 8, top - index * 14, 10));
     drawRight(page, regular, item.quantity, 354, top, 10);
-    drawRight(page, regular, formatCurrency(item.price), 447, top, 10);
+    drawRight(page, regular, `${Number.isInteger(item.price) ? "" : "~"}${formatCurrency(item.price)}`, 447, top, 10);
     drawRight(page, bold, formatCurrency(item.subtotal ?? item.price * item.quantity), right - 8, top, 10);
     if (detail) draw(page, regular, detail, left + 8, top - nameLines.length * 14, 8, muted);
     y -= height;
@@ -143,8 +143,9 @@ export async function generateReceiptPdf(receipt: Receipt) {
     drawRight(page, emphasis ? bold : regular, formatCurrency(value), right - 8, y, emphasis ? 13 : 10, emphasis ? green : ink);
     y -= emphasis ? 24 : 19;
   };
-  totalRow("Subtotal", receipt.transaction.subtotal ?? receipt.transaction.total);
-  if (receipt.transaction.discountAmount) totalRow("Diskon transaksi", -receipt.transaction.discountAmount);
+  totalRow(receipt.transaction.promoDiscountAmount ? "Subtotal sebelum kode" : "Subtotal", receipt.transaction.subtotal ?? receipt.transaction.total);
+  if (receipt.transaction.promoDiscountAmount) totalRow(`Kode ${receipt.transaction.promoCode}`, -receipt.transaction.promoDiscountAmount);
+  if ((receipt.transaction.discountAmount ?? 0) > (receipt.transaction.promoDiscountAmount ?? 0)) totalRow("Diskon transaksi", -(receipt.transaction.discountAmount! - (receipt.transaction.promoDiscountAmount ?? 0)));
   page.drawLine({ start: { x: 328, y: y + 18 }, end: { x: right, y: y + 18 }, thickness: 1, color: border });
   totalRow("TOTAL", receipt.transaction.total, true);
   if (receipt.transaction.paidAmount !== null && receipt.transaction.paidAmount !== undefined) totalRow("Dibayar", receipt.transaction.paidAmount);

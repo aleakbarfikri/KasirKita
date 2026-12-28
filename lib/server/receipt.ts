@@ -38,10 +38,11 @@ export function buildReceipt(db: AppDb, transaction: Transaction, origin?: strin
     .map((item) => ({
       name: item.name,
       originalPrice: item.originalPrice ?? item.price,
-      price: item.price,
+      price: item.promoDiscountAmount ? Math.max(0, item.subtotal - item.promoDiscountAmount) / item.quantity : item.price,
       discountAmount: item.discountAmount ?? Math.max(0, (item.originalPrice ?? item.price) - item.price),
+      promoDiscountAmount: item.promoDiscountAmount ?? 0,
       quantity: item.quantity,
-      subtotal: item.subtotal,
+      subtotal: Math.max(0, item.subtotal - (item.promoDiscountAmount ?? 0)),
     }));
 
   return {
@@ -51,6 +52,8 @@ export function buildReceipt(db: AppDb, transaction: Transaction, origin?: strin
       paymentMethod: transaction.paymentMethod,
       subtotal: transaction.subtotal,
       discountAmount: transaction.discountAmount,
+      promoCode: transaction.promoCode,
+      promoDiscountAmount: transaction.promoDiscountAmount,
       total: transaction.total,
       paidAmount: transaction.paidAmount,
       changeAmount: transaction.changeAmount,

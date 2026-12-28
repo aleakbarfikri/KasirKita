@@ -51,9 +51,10 @@ export default async function DigitalReceiptPage(props: { params: Promise<{ toke
                 <span>{formatCurrency(item.subtotal ?? item.price * item.quantity)}</span>
               </div>
               <p className="text-xs text-[#3d4a42]">
-                {item.quantity} x {formatCurrency(item.price)}
+                {item.quantity} x {Number.isInteger(item.price) ? "" : "≈ "}{formatCurrency(item.price)}
                 {item.discountAmount ? ` • Diskon ${formatCurrency(item.discountAmount)} / item` : ""}
-                {(item.subtotal ?? item.price * item.quantity) < item.price * item.quantity ? " • Harga paket" : ""}
+                {item.promoDiscountAmount ? ` • Hemat kode ${formatCurrency(item.promoDiscountAmount)} sudah termasuk` : ""}
+                {!item.promoDiscountAmount && (item.subtotal ?? item.price * item.quantity) < item.price * item.quantity ? " • Harga paket" : ""}
               </p>
             </div>
           ))}
@@ -61,8 +62,9 @@ export default async function DigitalReceiptPage(props: { params: Promise<{ toke
 
         <div className="my-5 border-t border-dashed border-[#bccac0]" />
         <div className="space-y-1 text-sm">
-          <div className="flex justify-between"><span>Subtotal</span><span>{formatCurrency(receipt.transaction.subtotal ?? receipt.transaction.total)}</span></div>
-          {receipt.transaction.discountAmount ? <div className="flex justify-between"><span>Diskon Transaksi</span><span>-{formatCurrency(receipt.transaction.discountAmount)}</span></div> : null}
+          <div className="flex justify-between"><span>{receipt.transaction.promoDiscountAmount ? "Subtotal sebelum kode" : "Subtotal"}</span><span>{formatCurrency(receipt.transaction.subtotal ?? receipt.transaction.total)}</span></div>
+          {receipt.transaction.promoDiscountAmount ? <div className="flex justify-between"><span>Kode {receipt.transaction.promoCode}</span><span>-{formatCurrency(receipt.transaction.promoDiscountAmount)}</span></div> : null}
+          {(receipt.transaction.discountAmount ?? 0) > (receipt.transaction.promoDiscountAmount ?? 0) ? <div className="flex justify-between"><span>Diskon Transaksi</span><span>-{formatCurrency((receipt.transaction.discountAmount ?? 0) - (receipt.transaction.promoDiscountAmount ?? 0))}</span></div> : null}
           <div className="flex justify-between text-lg font-black"><span>Total</span><span>{formatCurrency(receipt.transaction.total)}</span></div>
           {receipt.transaction.paidAmount !== null && receipt.transaction.paidAmount !== undefined ? <div className="flex justify-between"><span>Dibayar</span><span>{formatCurrency(receipt.transaction.paidAmount)}</span></div> : null}
           {receipt.transaction.changeAmount !== null && receipt.transaction.changeAmount !== undefined ? <div className="flex justify-between"><span>Kembalian</span><span>{formatCurrency(receipt.transaction.changeAmount)}</span></div> : null}

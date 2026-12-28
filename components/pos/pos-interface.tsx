@@ -3,9 +3,9 @@
 import { containsSku, matchesSku } from "@/lib/product-sku";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import QRCode from "qrcode";
-import { Barcode, Camera, CheckCircle2, ChevronDown, ChevronUp, Clock, CloudOff, Copy, CreditCard, Download, Loader2, Minus, MoreVertical, NotebookPen, PackagePlus, Plus, Printer, QrCode, RefreshCw, ScanLine, Search, Send, ShoppingCart, Trash2, WalletCards, X } from "lucide-react";
+import { BadgePercent, Barcode, Camera, CheckCircle2, ChevronDown, ChevronUp, Clock, CloudOff, Copy, CreditCard, Download, Loader2, Minus, MoreVertical, NotebookPen, PackagePlus, Plus, Printer, QrCode, RefreshCw, ScanLine, Search, Send, ShoppingCart, Trash2, WalletCards, X } from "lucide-react";
 import type { IScannerControls } from "@zxing/browser";
-import { ApiError, api, type CheckoutItem, type CheckoutPayload, type CheckoutResponse, type PaymentMethod, type ProductRecord, type ReceiptRecord } from "@/lib/api-client";
+import { ApiError, api, type CheckoutItem, type CheckoutPayload, type CheckoutResponse, type PaymentMethod, type ProductRecord, type PromoCodeRecord, type ReceiptRecord } from "@/lib/api-client";
 import { applyConfirmedCheckoutToCache, cacheProducts, enqueueOfflineCheckout, initializeOfflinePos, isProductCacheFresh, PRODUCT_CACHE_MAX_AGE_MS, readCachedProducts, readOfflineCheckouts, replaceOfflineCheckouts, subscribeOfflineData, type OfflineCheckout } from "@/lib/offline-pos";
 import { readCachedSession } from "@/lib/offline-session";
 import { formatCurrency } from "@/lib/utils";
@@ -15,6 +15,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Modal } from "@/components/ui/modal";
 import { manualItemDiscount, posItemTotal } from "@/lib/pos-item-pricing";
+import { promoSavings } from "@/lib/promo-pricing";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { useAppLanguage } from "@/lib/i18n";
@@ -186,13 +187,15 @@ export async function buildEscPosReceipt(receipt: ReceiptRecord, paperWidth: Rec
     line,
     ...receipt.items.flatMap((item) => [
       ...wrapThermalText(item.name, width),
-      thermalColumns(`${item.quantity} x ${formatCurrency(item.price)}`, formatCurrency(item.subtotal ?? item.price * item.quantity), width),
-      (item.subtotal ?? item.price * item.quantity) < item.price * item.quantity ? "Harga paket diterapkan" : "",
+      thermalColumns(`${item.quantity} x ${Number.isInteger(item.price) ? "" : "~"}${formatCurrency(item.price)}`, formatCurrency(item.subtotal ?? item.price * item.quantity), width),
+      !item.promoDiscountAmount && (item.subtotal ?? item.price * item.quantity) < item.price * item.quantity ? "Harga paket diterapkan" : "",
       item.discountAmount ? `Diskon item: ${formatCurrency(item.discountAmount)} / pcs` : "",
+      item.promoDiscountAmount ? `Hemat kode ${formatCurrency(item.promoDiscountAmount)} (termasuk)` : "",
     ]),
     line,
-    receipt.transaction.subtotal !== undefined ? thermalColumns("Subtotal", formatCurrency(receipt.transaction.subtotal), width) : "",
-    receipt.transaction.discountAmount ? thermalColumns("Diskon", `-${formatCurrency(receipt.transaction.discountAmount)}`, width) : "",
+    receipt.transaction.subtotal !== undefined ? thermalColumns(receipt.transaction.promoDiscountAmount ? "Subtotal sebelum kode" : "Subtotal", formatCurrency(receipt.transaction.subtotal), width) : "",
+    receipt.transaction.promoDiscountAmount ? thermalColumns(`Kode ${receipt.transaction.promoCode}`, `-${formatCurrency(receipt.transaction.promoDiscountAmount)}`, width) : "",
+    (receipt.transaction.discountAmount ?? 0) > (receipt.transaction.promoDiscountAmount ?? 0) ? thermalColumns("Diskon", `-${formatCurrency((receipt.transaction.discountAmount ?? 0) - (receipt.transaction.promoDiscountAmount ?? 0))}`, width) : "",
     thermalColumns("TOTAL", formatCurrency(trx.total), width),
     trx.paidAmount !== null && trx.paidAmount !== undefined ? thermalColumns("Dibayar", formatCurrency(trx.paidAmount), width) : "",
     trx.changeAmount !== null && trx.changeAmount !== undefined ? thermalColumns("Kembalian", formatCurrency(trx.changeAmount), width) : "",
@@ -237,9 +240,12 @@ export function PosInterface() {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("Semua");
   const [cart, setCart] = useState<CartItem[]>([]);
+  const [qtyDrafts, setQtyDrafts] = useState<Record<string, string>>({});
   const [cartSearch, setCartSearch] = useState("");
   const [mobileCartOpen, setMobileCartOpen] = useState(false);
   const [cartMenuOpen, setCartMenuOpen] = useState(false);
+  const [promoModalOpen, setPromoModalOpen] = useState(false);
+  const [showPriceDetails, setShowPriceDetails] = useState(false);
   const [discountModalOpen, setDiscountModalOpen] = useState(false);
   const [itemDiscountId, setItemDiscountId] = useState<string | null>(null);
   const [itemDiscountType, setItemDiscountType] = useState<DiscountType>("none");
@@ -247,6 +253,10 @@ export function PosInterface() {
   const [receiptMenuOpen, setReceiptMenuOpen] = useState(false);
   const [checkoutDiscountType, setCheckoutDiscountType] = useState<DiscountType>("none");
   const [checkoutDiscountValue, setCheckoutDiscountValue] = useState("");
+  const [promoInput, setPromoInput] = useState("");
+  const [appliedPromo, setAppliedPromo] = useState<PromoCodeRecord | null>(null);
+  const [promoMessage, setPromoMessage] = useState("");
+  const [promoBusy, setPromoBusy] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<ModalMethod>(null);
   const [cashReceived, setCashReceived] = useState(0);
   const [paymentStatus, setPaymentStatus] = useState<PaymentStatus>("idle");
@@ -483,15 +493,34 @@ export function PosInterface() {
   }
 
   const itemTotal = (item: CartItem) => posItemTotal(productFinalPrice(item), item.qty, item.bulkPrices, item.manualDiscountType, item.manualDiscountValue);
+  const itemPromoSavings = (item: CartItem) => promoSavings(appliedPromo, [{ productId: item.isManual ? null : item.id, quantity: item.qty, subtotal: itemTotal(item) }]);
   const subtotal = cart.reduce((sum, item) => sum + itemTotal(item), 0);
-  const checkoutDiscountAmount = calculateCheckoutDiscount(subtotal);
-  const total = Math.max(0, subtotal - checkoutDiscountAmount);
+  const manualItemDiscountAmount = cart.reduce((sum, item) => sum + posItemTotal(productFinalPrice(item), item.qty, item.bulkPrices) - itemTotal(item), 0);
+  const subtotalBeforeManualDiscount = subtotal + manualItemDiscountAmount;
+  const promoDiscountAmount = promoSavings(appliedPromo, cart.map((item) => ({ productId: item.isManual ? null : item.id, quantity: item.qty, subtotal: itemTotal(item) })));
+  const checkoutDiscountAmount = calculateCheckoutDiscount(subtotal - promoDiscountAmount);
+  const total = Math.max(0, subtotal - promoDiscountAmount - checkoutDiscountAmount);
   const change = Math.max(cashReceived - total, 0);
   const filteredCart = useMemo(() => {
     const keyword = cartSearch.trim().toLowerCase();
     if (!keyword) return cart;
     return cart.filter((item) => item.name.toLowerCase().includes(keyword) || containsSku(item, keyword));
   }, [cart, cartSearch]);
+
+  async function applyPromo() {
+    setPromoMessage("");
+    setPromoBusy(true);
+    try {
+      const promo = await api.promoCodes.lookup(promoInput);
+      const savings = promoSavings(promo, cart.map((item) => ({ productId: item.isManual ? null : item.id, quantity: item.qty, subtotal: itemTotal(item) })));
+      if (!savings) throw new Error("Kode ini tidak berlaku untuk barang di keranjang.");
+      setAppliedPromo(promo);
+      setPromoInput(promo.code);
+      setPromoMessage(`Kode ${promo.code} diterapkan.`);
+    } catch (err) {
+      setPromoMessage(err instanceof Error ? err.message : "Kode diskon tidak valid.");
+    } finally { setPromoBusy(false); }
+  }
 
   const addToCart = useCallback((product: ProductRecord, quantity = 1) => {
     const safeQuantity = Math.max(1, Math.floor(quantity));
@@ -648,11 +677,22 @@ export function PosInterface() {
   }
 
   function updateQty(id: string, qty: number) {
-    setCart((current) => current.flatMap((item) => {
-      if (item.id !== id) return [item];
-      if (!Number.isFinite(qty) || qty <= 0) return [];
-      return [{ ...item, qty: Math.floor(qty) }];
-    }));
+    if (!Number.isFinite(qty)) return;
+    setCart((current) => current.map((item) => item.id === id ? { ...item, qty: Math.max(1, Math.floor(qty)) } : item));
+    setQtyDrafts((current) => { const next = { ...current }; delete next[id]; return next; });
+  }
+
+  function commitQty(id: string) {
+    const draft = qtyDrafts[id];
+    if (draft === undefined) return;
+    const value = Number(draft);
+    if (draft.trim() && Number.isSafeInteger(value) && value > 0) updateQty(id, value);
+    else setQtyDrafts((current) => { const next = { ...current }; delete next[id]; return next; });
+  }
+
+  function removeCartItem(id: string) {
+    setCart((current) => current.filter((item) => item.id !== id));
+    setQtyDrafts((current) => { const next = { ...current }; delete next[id]; return next; });
   }
 
   function openItemDiscount(item: CartItem) {
@@ -698,11 +738,15 @@ export function PosInterface() {
 
   function resetTransaction() {
     setCart([]);
+    setQtyDrafts({});
     setItemDiscountId(null);
     setPaymentMethod(null);
     setCashReceived(0);
     setCheckoutDiscountType("none");
     setCheckoutDiscountValue("");
+    setPromoInput("");
+    setAppliedPromo(null);
+    setPromoMessage("");
     setPaymentStatus("idle");
     setPakasirPayment(null);
     setCustomerName("");
@@ -717,7 +761,7 @@ export function PosInterface() {
   function showCheckoutSuccess(method: PaymentMethod, options: { queued?: boolean; receipt?: ReceiptRecord | null } = {}) {
     if (options.receipt) setLastReceipt(options.receipt);
     if (options.receipt?.settings.autoPrint) window.setTimeout(() => void directPrintThermalReceipt(options.receipt!, true), 150);
-    setSuccessSummary({ method, total, totalItems, queued: options.queued });
+    setSuccessSummary({ method, total: options.receipt?.transaction.total ?? total, totalItems, queued: options.queued });
     setSuccessOpen(true);
     setPaymentMethod(null);
     setSubmitting(false);
@@ -748,10 +792,11 @@ export function PosInterface() {
       `Kasir: ${receipt.cashier.name}`,
       `Metode: ${methodLabel[trx.paymentMethod]}`,
       "",
-      ...receipt.items.map((item) => `${item.name} x${item.quantity} = ${formatCurrency(item.subtotal ?? item.price * item.quantity)}${(item.subtotal ?? item.price * item.quantity) < item.price * item.quantity ? " (harga paket)" : ""}${item.discountAmount ? ` (diskon ${formatCurrency(item.discountAmount)}/item)` : ""}`),
+      ...receipt.items.map((item) => `${item.name} x${item.quantity} @ ${Number.isInteger(item.price) ? "" : "~"}${formatCurrency(item.price)} = ${formatCurrency(item.subtotal ?? item.price * item.quantity)}${!item.promoDiscountAmount && (item.subtotal ?? item.price * item.quantity) < item.price * item.quantity ? " (harga paket)" : ""}${item.discountAmount ? ` (diskon ${formatCurrency(item.discountAmount)}/item)` : ""}${item.promoDiscountAmount ? ` (hemat kode ${formatCurrency(item.promoDiscountAmount)} sudah termasuk)` : ""}`),
       "",
-      receipt.transaction.subtotal !== undefined ? `Subtotal: ${formatCurrency(receipt.transaction.subtotal)}` : "",
-      receipt.transaction.discountAmount ? `Diskon transaksi: -${formatCurrency(receipt.transaction.discountAmount)}` : "",
+      receipt.transaction.subtotal !== undefined ? `${receipt.transaction.promoDiscountAmount ? "Subtotal sebelum kode" : "Subtotal"}: ${formatCurrency(receipt.transaction.subtotal)}` : "",
+      receipt.transaction.promoDiscountAmount ? `Kode ${receipt.transaction.promoCode}: -${formatCurrency(receipt.transaction.promoDiscountAmount)}` : "",
+      (receipt.transaction.discountAmount ?? 0) > (receipt.transaction.promoDiscountAmount ?? 0) ? `Diskon transaksi: -${formatCurrency((receipt.transaction.discountAmount ?? 0) - (receipt.transaction.promoDiscountAmount ?? 0))}` : "",
       `Total: ${formatCurrency(trx.total)}`,
       trx.paidAmount !== null && trx.paidAmount !== undefined ? `Dibayar: ${formatCurrency(trx.paidAmount)}` : "",
       trx.changeAmount !== null && trx.changeAmount !== undefined ? `Kembalian: ${formatCurrency(trx.changeAmount)}` : "",
@@ -773,9 +818,10 @@ export function PosInterface() {
     const itemRows = receipt.items.map((item) => `
       <div class="item">
         <div class="item-name">${escapeHtml(item.name)}</div>
-        <div class="row muted"><span>${item.quantity} x ${escapeHtml(formatCurrency(item.price))}</span><span>${escapeHtml(formatCurrency(item.subtotal ?? item.price * item.quantity))}</span></div>
-        ${(item.subtotal ?? item.price * item.quantity) < item.price * item.quantity ? '<div class="muted small">Harga paket diterapkan</div>' : ""}
+        <div class="row muted"><span>${item.quantity} x ${Number.isInteger(item.price) ? "" : "~"}${escapeHtml(formatCurrency(item.price))}</span><span>${escapeHtml(formatCurrency(item.subtotal ?? item.price * item.quantity))}</span></div>
+        ${!item.promoDiscountAmount && (item.subtotal ?? item.price * item.quantity) < item.price * item.quantity ? '<div class="muted small">Harga paket diterapkan</div>' : ""}
         ${item.discountAmount ? `<div class="muted small">Diskon item: ${escapeHtml(formatCurrency(item.discountAmount))} / pcs</div>` : ""}
+        ${item.promoDiscountAmount ? `<div class="muted small">Hemat kode ${escapeHtml(formatCurrency(item.promoDiscountAmount))} (termasuk)</div>` : ""}
       </div>
     `).join("");
     const html = `<!doctype html>
@@ -818,8 +864,9 @@ export function PosInterface() {
           <div class="line"></div>
           ${itemRows}
           <div class="line"></div>
-          ${trx.subtotal !== undefined ? `<div class="row"><span>Subtotal</span><span>${escapeHtml(formatCurrency(trx.subtotal))}</span></div>` : ""}
-          ${trx.discountAmount ? `<div class="row"><span>Diskon</span><span>-${escapeHtml(formatCurrency(trx.discountAmount))}</span></div>` : ""}
+          ${trx.subtotal !== undefined ? `<div class="row"><span>${trx.promoDiscountAmount ? "Subtotal sebelum kode" : "Subtotal"}</span><span>${escapeHtml(formatCurrency(trx.subtotal))}</span></div>` : ""}
+          ${trx.promoDiscountAmount ? `<div class="row"><span>Kode ${escapeHtml(trx.promoCode || "")}</span><span>-${escapeHtml(formatCurrency(trx.promoDiscountAmount))}</span></div>` : ""}
+          ${(trx.discountAmount ?? 0) > (trx.promoDiscountAmount ?? 0) ? `<div class="row"><span>Diskon</span><span>-${escapeHtml(formatCurrency((trx.discountAmount ?? 0) - (trx.promoDiscountAmount ?? 0)))}</span></div>` : ""}
           <div class="row total"><span>Total</span><span>${escapeHtml(formatCurrency(trx.total))}</span></div>
           ${trx.paidAmount !== null && trx.paidAmount !== undefined ? `<div class="row"><span>Dibayar</span><span>${escapeHtml(formatCurrency(trx.paidAmount))}</span></div>` : ""}
           ${trx.changeAmount !== null && trx.changeAmount !== undefined ? `<div class="row"><span>Kembalian</span><span>${escapeHtml(formatCurrency(trx.changeAmount))}</span></div>` : ""}
@@ -923,7 +970,7 @@ export function PosInterface() {
     if (method === "qris_pakasir") {
       setSubmitting(true);
       try {
-      const result = await api.checkout({ paymentMethod: "qris_pakasir", discountType: checkoutDiscountType, discountValue: Number(checkoutDiscountValue || 0), items: itemsPayload() });
+      const result = await api.checkout({ paymentMethod: "qris_pakasir", discountType: checkoutDiscountType, discountValue: Number(checkoutDiscountValue || 0), promoCode: promoDiscountAmount > 0 ? appliedPromo?.code : undefined, items: itemsPayload() });
         if (result.receipt) setLastReceipt(result.receipt);
         setPakasirPayment(result.payment ?? null);
       } catch (err) {
@@ -944,6 +991,7 @@ export function PosInterface() {
       paidAmount: method === "cash" ? cashReceived : undefined,
       discountType: checkoutDiscountType,
       discountValue: Number(checkoutDiscountValue || 0),
+      promoCode: promoDiscountAmount > 0 ? appliedPromo?.code : undefined,
       customerName: method === "debt" ? customerName : undefined,
       customerPhone: method === "debt" ? customerPhone : undefined,
       debtDueDate: method === "debt" ? dueDate : undefined,
@@ -1122,13 +1170,21 @@ export function PosInterface() {
               <div className="absolute right-0 top-12 z-[60] w-56 overflow-hidden rounded-xl border border-[#d7e2dc] bg-white shadow-2xl">
                 <button
                   type="button"
+                  onClick={() => { setPromoModalOpen(true); setCartMenuOpen(false); }}
+                  className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm font-bold text-[#0f172a] hover:bg-[#f8fafc]"
+                >
+                  <BadgePercent className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+                  <span className="min-w-0 truncate">{appliedPromo ? `Kode ${appliedPromo.code}` : "Kode Diskon"}</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => {
                     setDiscountModalOpen(true);
                     setCartMenuOpen(false);
                   }}
                   className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm font-bold text-[#0f172a] hover:bg-[#f8fafc]"
                 >
-                  <CreditCard className="h-4 w-4 text-primary" />
+                  <CreditCard className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
                   {t("Atur Diskon")}
                 </button>
                 <button
@@ -1137,18 +1193,19 @@ export function PosInterface() {
                   disabled={cart.length === 0}
                   className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm font-bold text-[#0f172a] hover:bg-[#f8fafc] disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  <NotebookPen className="h-4 w-4 text-primary" />
+                  <NotebookPen className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
                   {t("Catat Hutang")}
                 </button>
                 <button
                   type="button"
                   onClick={() => {
                     setCart([]);
+                    setQtyDrafts({});
                     setCartMenuOpen(false);
                   }}
                   className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm font-bold text-red-600 hover:bg-red-50"
                 >
-                  <Trash2 className="h-4 w-4" />
+                  <Trash2 className="h-4 w-4 shrink-0" aria-hidden="true" />
                   {t("Bersihkan")}
                 </button>
               </div>
@@ -1156,7 +1213,7 @@ export function PosInterface() {
           </div>
         </div>
 
-        <div className="max-h-[32vh] flex-1 overflow-auto p-3 custom-scrollbar lg:max-h-none lg:p-5">
+        <div className="min-h-0 max-h-[32vh] flex-1 overflow-auto p-3 custom-scrollbar lg:max-h-none lg:p-4">
           {cart.length > 0 ? (
             <div className="sticky top-0 z-10 mb-3 bg-white/95 pb-2 backdrop-blur">
               <div className="relative">
@@ -1175,64 +1232,88 @@ export function PosInterface() {
           ) : filteredCart.length === 0 ? (
             <div className="flex min-h-32 items-center justify-center rounded-xl border border-dashed border-[#cbd5e1] bg-[#f8fafc] px-4 text-center text-sm font-semibold text-[#64748b]">{t("Barang tidak ditemukan di keranjang.")}</div>
           ) : (
-            <div className="space-y-2 lg:space-y-3">
-              {filteredCart.map((item) => (
+            <div className="space-y-2">
+              {filteredCart.map((item) => {
+                const beforeCode = itemTotal(item);
+                const codeDiscount = itemPromoSavings(item);
+                const afterCode = Math.max(0, beforeCode - codeDiscount);
+                const unitBeforeCode = beforeCode / item.qty;
+                const unitAfterCode = afterCode / item.qty;
+                return (
                 <div key={item.id} className="rounded-xl border border-[#d7e2dc] bg-[#f8fafc] p-2.5 shadow-sm lg:p-3">
-                  <div className="flex items-center gap-2.5 lg:gap-3">
-                    <div className="hidden h-14 w-14 overflow-hidden rounded-xl bg-gradient-to-br from-slate-100 to-slate-200 sm:block">
-                      <div className="flex h-full w-full items-center justify-center overflow-hidden px-1 text-center text-[10px] font-black leading-tight text-primary">{item.isManual ? "ADD" : item.name}</div>
-                    </div>
+                  <div className="flex items-start gap-2.5">
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2"><p className="truncate text-sm font-bold lg:text-base lg:font-semibold">{item.name}</p>{item.isManual ? <Badge variant="warning" className="normal-case tracking-normal">Manual</Badge> : null}</div>
-                      <p className="text-sm font-bold text-primary">{formatCurrency(productFinalPrice(item) - manualItemDiscount(productFinalPrice(item), item.manualDiscountType, item.manualDiscountValue))} × {item.qty}</p>
-                      {item.bulkPrices?.length && itemTotal(item) < (productFinalPrice(item) - manualItemDiscount(productFinalPrice(item), item.manualDiscountType, item.manualDiscountValue)) * item.qty ? <p className="text-xs font-semibold text-emerald-700">Harga paket dan diskon: {formatCurrency(itemTotal(item))}</p> : null}
-                      {productDiscountAmount(item) > 0 ? <p className="text-xs font-semibold text-amber-700">Diskon inventaris {formatCurrency(productDiscountAmount(item))} / pcs</p> : null}
-                      {manualItemDiscount(productFinalPrice(item), item.manualDiscountType, item.manualDiscountValue) > 0 ? <p className="text-xs font-semibold text-amber-700">Diskon transaksi {formatCurrency(manualItemDiscount(productFinalPrice(item), item.manualDiscountType, item.manualDiscountValue))} / pcs</p> : null}
+                      {codeDiscount > 0 ? <>
+                        <p className="text-xs text-slate-500"><span className="line-through">{formatCurrency(unitBeforeCode)}</span><span className="ml-2 font-bold text-primary">{Number.isInteger(unitAfterCode) ? "" : "≈ "}{formatCurrency(unitAfterCode)} / pcs</span></p>
+                      </> : <p className="text-sm font-bold text-primary">{formatCurrency(productFinalPrice(item) - manualItemDiscount(productFinalPrice(item), item.manualDiscountType, item.manualDiscountValue))} / pcs</p>}
+                      {codeDiscount > 0 ? <p className="text-xs font-semibold text-emerald-700">Kode {appliedPromo?.code}: -{formatCurrency(codeDiscount)}</p> : null}
+                      {item.bulkPrices?.length && beforeCode < (productFinalPrice(item) - manualItemDiscount(productFinalPrice(item), item.manualDiscountType, item.manualDiscountValue)) * item.qty ? <p className="text-xs font-semibold text-emerald-700">Harga paket: {formatCurrency(beforeCode)}</p> : null}
+                      {manualItemDiscount(productFinalPrice(item), item.manualDiscountType, item.manualDiscountValue) > 0 ? <p className="text-xs font-semibold text-amber-700">Diskon manual {formatCurrency(manualItemDiscount(productFinalPrice(item), item.manualDiscountType, item.manualDiscountValue))} / pcs</p> : null}
                     </div>
-                    <button onClick={() => updateQty(item.id, 0)} className="flex h-8 w-8 items-center justify-center rounded-full text-red-600 hover:bg-red-50 lg:h-9 lg:w-9"><Trash2 className="h-4 w-4" /></button>
+                    <button type="button" onClick={() => removeCartItem(item.id)} aria-label={`Hapus ${item.name} dari keranjang`} className="flex h-8 w-8 items-center justify-center rounded-full text-red-600 hover:bg-red-50 lg:h-9 lg:w-9"><Trash2 className="h-4 w-4" /></button>
                   </div>
-                  <button type="button" onClick={() => openItemDiscount(item)} className="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800 hover:bg-amber-100">Atur diskon item</button>
-                  <div className="mt-2 grid grid-cols-[minmax(0,140px)_auto] items-end gap-2 lg:mt-3 lg:grid-cols-[1fr_auto] lg:gap-3">
+                  <div className="mt-2 grid grid-cols-[minmax(0,140px)_auto] items-end gap-2 lg:grid-cols-[1fr_auto] lg:gap-3">
                     <div className="grid grid-cols-3 items-center gap-1.5 rounded-xl bg-white p-1.5 lg:gap-2 lg:p-2">
                       <button onClick={() => updateQty(item.id, item.qty - 1)} className="flex h-8 items-center justify-center rounded-lg border border-[#bccac0] lg:h-9"><Minus className="h-4 w-4" /></button>
                       <Input
                         type="number"
                         min={1}
-                        value={item.qty}
-                        onChange={(event) => updateQty(item.id, Number(event.target.value))}
+                        value={qtyDrafts[item.id] ?? item.qty}
+                        onChange={(event) => setQtyDrafts((current) => ({ ...current, [item.id]: event.target.value }))}
+                        onBlur={() => commitQty(item.id)}
+                        onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
                         className="h-8 px-1 text-center text-sm font-bold lg:h-9 lg:px-2"
                         aria-label={`Quantity ${item.name}`}
                       />
                       <button onClick={() => updateQty(item.id, item.qty + 1)} className="flex h-8 items-center justify-center rounded-lg border border-[#bccac0] lg:h-9"><Plus className="h-4 w-4" /></button>
                     </div>
                     <div className="text-right">
-                      <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[#3d4a42] lg:text-[11px] lg:tracking-[0.16em]">Subtotal</p>
-                      <p className="text-sm font-extrabold text-[#0b1c30] lg:text-lg">{formatCurrency(itemTotal(item))}</p>
+                      <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[#3d4a42] lg:text-[11px] lg:tracking-[0.16em]">{codeDiscount > 0 ? "Setelah kode" : "Subtotal"}</p>
+                      {codeDiscount > 0 ? <p className="text-xs text-slate-500 line-through">{formatCurrency(beforeCode)}</p> : null}
+                      <p className="text-sm font-extrabold text-[#0b1c30] lg:text-lg">{formatCurrency(afterCode)}</p>
                     </div>
                   </div>
+                  <button type="button" onClick={() => openItemDiscount(item)} className="mt-1.5 text-xs font-bold text-amber-800 underline underline-offset-2 hover:text-amber-950">Atur diskon item</button>
                 </div>
-              ))}
+              );})}
             </div>
           )}
         </div>
 
-        <div className="border-t border-[#d7e2dc] bg-[#eef6f3] p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] lg:p-6">
-          <div className="space-y-2 text-sm lg:space-y-3 lg:text-base">
-            <div className="flex justify-between"><span>{t("Total qty")}</span><span>{totalItems} item</span></div>
-            <div className="flex justify-between"><span>{t("Subtotal barang × qty")}</span><span>{formatCurrency(subtotal)}</span></div>
-            {checkoutDiscountAmount > 0 ? <div className="flex justify-between text-amber-700"><span>{t("Diskon Transaksi")}</span><span>-{formatCurrency(checkoutDiscountAmount)}</span></div> : null}
-            <div className="flex justify-between border-t border-[#d7e2dc] pt-2 font-black text-[#0f172a] lg:pt-3"><span>{t("Total")}</span><span className="text-primary">{formatCurrency(total)}</span></div>
-          </div>
-
-          <div className="mt-3 grid gap-2 lg:mt-6 lg:gap-3">
-            <Button size="lg" onClick={() => openPayment("cash")} disabled={cart.length === 0} className="h-11 w-full rounded-lg text-sm lg:h-12 lg:text-base"><CreditCard className="mr-2 h-4 w-4 lg:h-5 lg:w-5" /> {t("Tunai (Cash)")}</Button>
-            <div className="grid grid-cols-2 gap-2 lg:gap-3">
-              <Button size="lg" variant="outline" onClick={() => openPayment("qris_static")} disabled={cart.length === 0} className="h-11 rounded-lg px-2 text-sm lg:h-12 lg:px-3 lg:text-base"><QrCode className="mr-1.5 h-4 w-4" /> QRIS Statis</Button>
-              <Button size="lg" variant="outline" onClick={() => openPayment("qris_pakasir")} disabled={cart.length === 0 || !isOnline} className="h-11 rounded-lg px-2 text-sm lg:h-12 lg:px-3 lg:text-base"><WalletCards className="mr-1.5 h-4 w-4" /> QRIS KasirKita</Button>
+        <div className="border-t border-[#d7e2dc] bg-[#eef6f3] p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] lg:px-5 lg:py-3">
+          <button type="button" onClick={() => setShowPriceDetails((open) => !open)} aria-expanded={showPriceDetails} className="flex w-full items-center justify-between gap-2 text-left text-sm font-bold text-[#0f172a]">
+            <span>{totalItems} item · {t("Total")}</span>
+            <span className="flex items-center gap-1 text-lg font-black text-primary">{formatCurrency(total)} {showPriceDetails ? <ChevronDown className="h-4 w-4" /> : <ChevronUp className="h-4 w-4" />}</span>
+          </button>
+          {appliedPromo ? <p className="mt-0.5 text-xs font-semibold text-emerald-700">Kode {appliedPromo.code} {promoDiscountAmount > 0 ? `−${formatCurrency(promoDiscountAmount)}` : "tidak berlaku untuk barang saat ini"} · ubah di menu ⋮</p> : null}
+          {showPriceDetails ? (
+            <div className="mt-2 space-y-1 border-t border-[#d7e2dc] pt-2 text-sm">
+              <div className="flex justify-between"><span>{manualItemDiscountAmount > 0 ? "Subtotal sebelum diskon manual" : t("Subtotal barang × qty")}</span><span>{formatCurrency(subtotalBeforeManualDiscount)}</span></div>
+              {manualItemDiscountAmount > 0 ? <div className="flex justify-between text-amber-700"><span>Diskon manual item</span><span>-{formatCurrency(manualItemDiscountAmount)}</span></div> : null}
+              {promoDiscountAmount > 0 ? <div className="flex justify-between text-emerald-700"><span>Kode {appliedPromo?.code}</span><span>-{formatCurrency(promoDiscountAmount)}</span></div> : null}
+              {checkoutDiscountAmount > 0 ? <div className="flex justify-between text-amber-700"><span>{t("Diskon Transaksi")}</span><span>-{formatCurrency(checkoutDiscountAmount)}</span></div> : null}
+            </div>
+          ) : null}
+          <div className="mt-2 grid gap-2">
+            <Button size="lg" onClick={() => openPayment("cash")} disabled={cart.length === 0} className="h-10 w-full rounded-lg text-sm lg:h-11 lg:text-base"><CreditCard className="mr-2 h-4 w-4" /> {t("Tunai (Cash)")}</Button>
+            <div className="grid grid-cols-2 gap-2">
+              <Button size="lg" variant="outline" onClick={() => openPayment("qris_static")} disabled={cart.length === 0} className="h-10 rounded-lg px-2 text-sm lg:h-11"><QrCode className="mr-1.5 h-4 w-4" /> QRIS Statis</Button>
+              <Button size="lg" variant="outline" onClick={() => openPayment("qris_pakasir")} disabled={cart.length === 0 || !isOnline} className="h-10 rounded-lg px-2 text-sm lg:h-11"><WalletCards className="mr-1.5 h-4 w-4" /> QRIS KasirKita</Button>
             </div>
           </div>
         </div>
       </aside>
+
+      <Modal open={promoModalOpen} title="Kode diskon produk" description="Masukkan kode untuk menerapkan harga khusus pada barang yang sesuai di keranjang." onClose={() => setPromoModalOpen(false)}>
+        <div className="space-y-3">
+          <Label htmlFor="pos-promo-code">Kode diskon</Label>
+          <div className="flex gap-2"><Input id="pos-promo-code" value={promoInput} onChange={(event) => { setPromoInput(event.target.value.toUpperCase()); setPromoMessage(""); }} onKeyDown={(event) => { if (event.key === "Enter") void applyPromo(); }} placeholder="Contoh: HARGAAGEN" /><Button variant="outline" disabled={promoBusy || !promoInput.trim() || !cart.length} onClick={() => void applyPromo()}>{promoBusy ? "Memeriksa..." : "Pakai"}</Button></div>
+          {promoMessage ? <p role="status" className={`text-sm font-semibold ${promoMessage.includes("diterapkan") ? "text-emerald-700" : "text-red-700"}`}>{promoMessage}</p> : null}
+          {appliedPromo && !promoDiscountAmount ? <p className="text-sm font-semibold text-amber-700">Kode ini tidak berlaku untuk barang yang tersisa di keranjang.</p> : null}
+          {appliedPromo ? <Button type="button" variant="outline" onClick={() => { setAppliedPromo(null); setPromoInput(""); setPromoMessage("Kode diskon dihapus."); }}>Hapus kode</Button> : null}
+        </div>
+      </Modal>
 
       <Modal open={skuScannerOpen} title={t("Scan SKU Kamera")} description={t("Arahkan kamera ke barcode produk. SKU yang cocok langsung masuk keranjang.")} onClose={() => setSkuScannerOpen(false)}>
         <div className="space-y-4">
@@ -1321,8 +1402,10 @@ export function PosInterface() {
       <Modal open={discountModalOpen} title={t("Diskon Transaksi")} description={t("Atur diskon untuk seluruh keranjang tanpa memenuhi area payment.")} onClose={() => setDiscountModalOpen(false)}>
         <div className="space-y-4">
           <div className="rounded-2xl bg-[#eff4ff] p-4">
-            <p className="text-sm font-semibold text-[#3d4a42]">{t("Subtotal barang × qty")}</p>
-            <p className="text-3xl font-black text-[#0f172a]">{formatCurrency(subtotal)}</p>
+            <p className="text-sm font-semibold text-[#3d4a42]">{manualItemDiscountAmount > 0 ? "Subtotal sebelum diskon manual" : t("Subtotal barang × qty")}</p>
+            <p className="text-3xl font-black text-[#0f172a]">{formatCurrency(subtotalBeforeManualDiscount)}</p>
+            {manualItemDiscountAmount > 0 ? <p className="mt-1 text-sm font-bold text-amber-700">Diskon manual item: -{formatCurrency(manualItemDiscountAmount)}</p> : null}
+            {promoDiscountAmount > 0 ? <p className="mt-1 text-sm font-bold text-emerald-700">Kode {appliedPromo?.code}: -{formatCurrency(promoDiscountAmount)}</p> : null}
             {checkoutDiscountAmount > 0 ? <p className="mt-1 text-sm font-bold text-amber-700">-{formatCurrency(checkoutDiscountAmount)}</p> : null}
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
@@ -1349,7 +1432,9 @@ export function PosInterface() {
             </div>
           </div>
           <div className="rounded-2xl border border-[#bccac0] bg-white p-4">
-            <div className="flex justify-between text-sm font-semibold text-[#3d4a42]"><span>{t("Subtotal")}</span><span>{formatCurrency(subtotal)}</span></div>
+            <div className="flex justify-between text-sm font-semibold text-[#3d4a42]"><span>{t("Subtotal")}</span><span>{formatCurrency(subtotalBeforeManualDiscount)}</span></div>
+            {manualItemDiscountAmount > 0 ? <div className="mt-2 flex justify-between text-sm font-semibold text-amber-700"><span>Diskon manual item</span><span>-{formatCurrency(manualItemDiscountAmount)}</span></div> : null}
+            {promoDiscountAmount > 0 ? <div className="mt-2 flex justify-between text-sm font-semibold text-emerald-700"><span>Kode {appliedPromo?.code}</span><span>-{formatCurrency(promoDiscountAmount)}</span></div> : null}
             <div className="mt-2 flex justify-between text-sm font-semibold text-amber-700"><span>{t("Diskon")}</span><span>-{formatCurrency(checkoutDiscountAmount)}</span></div>
             <div className="mt-3 flex justify-between border-t border-[#d7e2dc] pt-3 text-lg font-black text-[#0f172a]"><span>{t("Total")}</span><span className="text-primary">{formatCurrency(total)}</span></div>
           </div>
@@ -1380,7 +1465,7 @@ export function PosInterface() {
           <div className="space-y-4">
             <div className="rounded-2xl bg-[#eff4ff] p-4">
               <p className="text-sm text-[#3d4a42]">Total</p>
-              {checkoutDiscountAmount > 0 ? <p className="text-sm font-semibold text-[#3d4a42]">Subtotal {formatCurrency(subtotal)} • Diskon -{formatCurrency(checkoutDiscountAmount)}</p> : null}
+              {manualItemDiscountAmount + promoDiscountAmount + checkoutDiscountAmount > 0 ? <p className="text-sm font-semibold text-[#3d4a42]">Subtotal {formatCurrency(subtotalBeforeManualDiscount)} • Diskon -{formatCurrency(manualItemDiscountAmount + promoDiscountAmount + checkoutDiscountAmount)}</p> : null}
               <p className="text-4xl font-extrabold text-primary">{formatCurrency(total)}</p>
             </div>
             <div className="space-y-2"><Label>Uang diterima</Label><Input type="number" value={cashReceived || ""} onChange={(event) => setCashReceived(Number(event.target.value))} placeholder="Contoh 100000" /></div>
@@ -1405,7 +1490,7 @@ export function PosInterface() {
             <div>
               <p className="font-bold">QRIS Statis {shopName}</p>
               <p className="text-sm text-[#3d4a42]">Total {formatCurrency(total)}</p>
-              {checkoutDiscountAmount > 0 ? <p className="text-xs text-[#3d4a42]">Diskon -{formatCurrency(checkoutDiscountAmount)}</p> : null}
+              {manualItemDiscountAmount + promoDiscountAmount + checkoutDiscountAmount > 0 ? <p className="text-xs text-[#3d4a42]">Diskon manual dan kode -{formatCurrency(manualItemDiscountAmount + promoDiscountAmount + checkoutDiscountAmount)}</p> : null}
             </div>
             <p className="text-sm text-[#3d4a42]">Admin konfirmasi setelah pembeli menunjukkan pembayaran berhasil.</p>
             <Button className="w-full" size="lg" disabled={submitting} onClick={() => completeCheckout("qris_static")}>{submitting ? "Menyimpan..." : "Pembayaran Diterima"}</Button>
@@ -1448,7 +1533,7 @@ export function PosInterface() {
 
         {paymentMethod === "debt" ? (
           <div className="space-y-4">
-            <div className="rounded-2xl bg-[#213145] p-4 text-white"><div className="flex items-center justify-between"><div><p className="text-sm text-white/70">Nominal Hutang</p>{checkoutDiscountAmount > 0 ? <p className="text-xs text-white/70">Diskon -{formatCurrency(checkoutDiscountAmount)}</p> : null}<p className="text-4xl font-extrabold">{formatCurrency(total)}</p></div><NotebookPen className="h-10 w-10 text-emerald-200" /></div></div>
+            <div className="rounded-2xl bg-[#213145] p-4 text-white"><div className="flex items-center justify-between"><div><p className="text-sm text-white/70">Nominal Hutang</p>{manualItemDiscountAmount + promoDiscountAmount + checkoutDiscountAmount > 0 ? <p className="text-xs text-white/70">Diskon manual dan kode -{formatCurrency(manualItemDiscountAmount + promoDiscountAmount + checkoutDiscountAmount)}</p> : null}<p className="text-4xl font-extrabold">{formatCurrency(total)}</p></div><NotebookPen className="h-10 w-10 text-emerald-200" /></div></div>
             <div className="grid gap-3 md:grid-cols-2"><div className="space-y-2"><Label>Nama pelanggan</Label><Input value={customerName} onChange={(event) => setCustomerName(event.target.value)} placeholder="Contoh Pak Rudi" /></div><div className="space-y-2"><Label>No. HP</Label><Input value={customerPhone} onChange={(event) => setCustomerPhone(event.target.value)} placeholder="08xxxxxxxxxx" /></div></div>
             <div className="grid gap-3 md:grid-cols-2"><div className="space-y-2"><Label>Jatuh tempo</Label><Input type="date" value={dueDate} onChange={(event) => setDueDate(event.target.value)} /></div><div className="space-y-2"><Label>Status awal</Label><Select defaultValue="Belum Lunas" disabled><option>Belum Lunas</option></Select></div></div>
             <div className="space-y-2"><Label>Catatan</Label><Textarea value={debtNote} onChange={(event) => setDebtNote(event.target.value)} placeholder="Alamat, alasan, atau catatan pelanggan..." /></div>
